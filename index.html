@@ -699,6 +699,11 @@ body.bd-dragging{-webkit-user-select:none;user-select:none}
 .lead-box{background:var(--bg);border:1px solid var(--border);border-radius:var(--r-lg);padding:4px 14px;margin-bottom:14px}
 .lead-box summary{cursor:pointer;font-size:14px;font-weight:700;color:var(--text);padding:10px 0;min-height:44px}
 .lead-box summary small{font-size:12.5px;font-weight:400;color:var(--text3);margin-left:8px}
+#rpt-plan-pick{margin-bottom:8px}
+#rpt-plan-pick summary{cursor:pointer;font-size:14px;color:var(--text2);padding:10px 0;min-height:44px}
+.rpt-pick{display:flex;gap:10px;align-items:center;min-height:44px;padding:6px 0;border-bottom:1px solid var(--border);font-size:14px;cursor:pointer}
+.rpt-pick input{width:20px;height:20px;flex:none}
+.rpt-pick small{display:block;font-size:12.5px;color:var(--text3)}
 .lead-card{border-top:1px solid var(--border);padding:12px 0;font-size:14px}
 .lead-meta{font-size:12.5px;color:var(--text3);margin-top:2px}
 .lead-note{font-size:13px;color:var(--text2);margin-top:4px}
@@ -1341,8 +1346,9 @@ body.bd-dragging{-webkit-user-select:none;user-select:none}
       <div id="rpt-4w-vip" style="font-size:12.5px;color:var(--red);margin:4px 0 14px 0;font-weight:600"></div>
 
       <div class="form-section" style="margin-bottom:6px">
-        ② 未來兩週拜訪規劃 <span style="font-weight:400;font-size:12.5px;color:var(--text3)">（貼到 A74，待拜訪的客戶清單，最多 35 列）</span>
+        ② 未來兩週拜訪規劃 <span style="font-weight:400;font-size:12.5px;color:var(--text3)">（貼到 A74，兩週內有排日期或你勾選的店，最多 35 列）</span>
       </div>
+      <div id="rpt-plan-pick"></div>
       <div style="display:flex;gap:8px;margin-bottom:6px;align-items:center">
         <button class="btn btn-outline btn-xs" onclick="copyRpt('rpt-plan')">複製</button>
         <span id="rpt-plan-cnt" style="font-size:12.5px;color:var(--text3)"></span>
@@ -1837,7 +1843,7 @@ https://script.google.com/macros/s/.../exec"></textarea>
 // ═══════════════════════════════════════════════════════════
 // APPS SCRIPT CODE
 // ═══════════════════════════════════════════════════════════
-const APP_VERSION='v2026.11.24-k1';
+const APP_VERSION='v2026.12.26-f1';
 const REQUIRED_BACKEND_VER=3; // 低於此版本的後端會在測試連線時提示重新部署
 const APPS_SCRIPT_CODE=`const BACKEND_VER=7;   // 前端以 ping 比對，過舊會提示重新部署
 const SHEET_NAME='clients';
@@ -2898,10 +2904,10 @@ function renderServe(){
 }
 // ═══ 公司新規解約明細比對 ═══ 匯入公司系統的「SERVE別新規解約明細」，和本機的成約品項對照。
 // 公司表一列一筆異動，只有店家層級的金額（4 週換算營業額，含稅），沒有商品明細：
-//   區分＝新成約／既增／既減（含「同一商品既減」）／解約；表尾有新契／變更／解約／淨增四個合計。
+//   區分＝新成約／試用成約／既增／既減（含「同一商品既減」）／解約；表尾有新契／變更／解約／淨增四個合計。
 // 本機的對應：增加＝期間內成約的品項（contractDate）；減少＝期間內終止的品項（endDate）。一家店的增、減各比一次合計。
 // 原則同試用表：只列落差、不自動改；減少與解約由使用者選品項按「照公司的」，增加因為公司沒給品項，只帶去那家店自己補。
-function dealKind(s){s=String(s||'');return /解約/.test(s)?'cancel':/減/.test(s)?'dec':/增/.test(s)?'inc':/新/.test(s)?'new':'';}
+function dealKind(s){s=String(s||'');return /解約/.test(s)?'cancel':/減/.test(s)?'dec':/增/.test(s)?'inc':/新|成約/.test(s)?'new':'';}
 const DEAL_LABEL={new:'成約',inc:'既增',dec:'既減',cancel:'解約'};
 function parseDealRows(rows){
   rows=rows||[];
@@ -3431,14 +3437,31 @@ async function handleSaveConflict(op,server){
     return true;                                          // 不出列，下一輪以 force 送出
   }
   // 放棄本次修改 → 以雲端版本覆蓋本機，並把這筆移出佇列
-  if(server&&server.id){
-    server.srvAt=server.updatedAt;
-    const idx=DB.clients.findIndex(c=>c&&c.id===server.id);
-    if(idx>=0)DB.clients[idx]=server;else DB.clients.push(server);
-    saveLocal();renderClients();
-  }
-  OUTBOX.shift();saveOutbox();SYNC.pending=OUTBOX.length;
+  if(server&&server.id){adoptServerClient(server);saveLocal();renderClients();}
+  dropOp(op);
   return true;
+}
+// 改用雲端那一份（同 id 覆蓋本機）
+function adoptServerClient(server){
+  server.srvAt=server.updatedAt;
+  const idx=DB.clients.findIndex(c=>c&&c.id===server.id);
+  if(idx>=0)DB.clients[idx]=server;else DB.clients.push(server);
+}
+// 送完的那一筆出列。要認「這一筆」而不是佇列頭：送出途中使用者又改同一家，佇列裡已經換成新的那筆，用 shift() 會把它丟掉
+function dropOp(op){OUTBOX=OUTBOX.filter(o=>o!==op);saveOutbox();SYNC.pending=OUTBOX.length;}
+// 上傳前蓋「上傳時間」當版本：別台裝置用「上次拉取之後有沒有更新」判斷要不要抓，
+// 若沿用編輯時間，沒訊號時改、晚點才上傳的修改會比別台的拉取時間還早，永遠抓不到。
+function stampUpload(client){client.updatedAt=Math.max(Date.now(),(Number(client.srvAt)||0)+1);return client.updatedAt;}
+// 上傳成功：雲端現在就是這個版本。editedAt＝送出那份內容的編輯時間；途中又改過的話本機的 updatedAt 不動，只更新比對基準
+function markUploaded(id,editedAt,ver){
+  const live=DB.clients.find(c=>c&&c.id===id);
+  if(live){live.srvAt=ver;if(live.updatedAt===editedAt)live.updatedAt=ver;}
+  OUTBOX.forEach(o=>{if(o.action==='save'&&o.payload.client&&o.payload.client.id===id)o.payload.client.srvAt=ver;});
+}
+// 內容相同（不看版本時間）→ 其實是自己上次已經送到、只是回應沒收到，不算衝突
+function sameClientContent(a,b){
+  const f=c=>{const o=Object.assign({},c);delete o.srvAt;delete o.updatedAt;return JSON.stringify(o);};
+  return !!a&&!!b&&f(a)===f(b);
 }
 let _flushing=false;
 async function flushOutbox(){
@@ -3448,22 +3471,23 @@ async function flushOutbox(){
   _flushing=true;SYNC.state='syncing';setSyncBar('sync');renderVerBadge();
   try{
     while(OUTBOX.length){
-      const op=OUTBOX[0];
+      const op=OUTBOX[0],oc=op.action==='save'?op.payload.client:null;
+      if(oc&&op.editedAt===undefined)op.editedAt=oc.updatedAt;
+      const ver=oc?stampUpload(oc):0;
       const r=await api({action:op.action,...op.payload}); // 失敗會 throw → 跳到 catch，保留佇列
       // M3 衝突：雲端比本次編輯所根據的版本還新 → 不出列，交給使用者抉擇
-      if(r&&r.conflict&&op.action==='save'){
+      if(r&&r.conflict&&oc&&sameClientContent(r.server,oc)){
+        markUploaded(oc.id,op.editedAt,r.server.updatedAt);dropOp(op);
+        continue;
+      }
+      if(r&&r.conflict&&oc){
         const resolved=await handleSaveConflict(op,r.server);
         if(!resolved){SYNC.state='err';setSyncBar('err');return false;} // 暫停，待使用者
         continue; // 重新評估佇列頭（force 重送 或 已放棄出列）
       }
       // save 成功：把雲端已確認的版本時間記回本機客戶，作為下次衝突比對的基準
-      if(op.action==='save'&&op.payload.client&&op.payload.client.id){
-        const live=DB.clients.find(c=>c&&c.id===op.payload.client.id);
-        if(live)live.srvAt=op.payload.client.updatedAt;
-      }
-      OUTBOX.shift();                                      // 成功才出列
-      saveOutbox();
-      SYNC.pending=OUTBOX.length;
+      if(oc&&oc.id)markUploaded(oc.id,op.editedAt,ver);
+      dropOp(op);                                          // 成功才出列
     }
     SYNC.lastSyncAt=Date.now();SYNC.state='ok';setSyncBar('ok');
     return true;
@@ -3696,6 +3720,7 @@ async function testConnection(){
   }
   catch(e){setSyncBar('err');appAlert('連線失敗：'+e.message,'無法連線');}
 }
+const PULL_OVERLAP=10*60*1000;
 async function syncFromSheet(silent){
   if(!SHEET_URL){if(!silent)showToast('請先設定 URL');return false;}
   if(!silent&&!await appConfirm('從雲端拉取資料？這會覆蓋本機的客戶、商品資料。',{title:'從雲端拉取',okText:'拉取'}))return false;
@@ -3712,11 +3737,19 @@ async function syncFromSheet(silent){
     // M2 增量同步：本機資料「乾淨」（每筆都有 id）且非首次拉取時，只抓有更動的列；
     // 否則退回整碗拉取，確保安全。
     const clean=DB.clients.length>0&&DB.clients.every(c=>c&&c.id);
-    const since=(SYNC.lastPullAt&&clean)?SYNC.lastPullAt:0;
+    // 往前多抓 PULL_OVERLAP：別台的上傳可能正好和這次拉取同時、或兩台時鐘差幾分鐘
+    const since=(SYNC.lastPullAt&&clean)?Math.max(1,SYNC.lastPullAt-PULL_OVERLAP):0;
     const res=await api({action:'getAll',since:since});
     if(res.incremental){
       const byId=new Map(DB.clients.filter(c=>c&&c.id).map(c=>[c.id,c]));
-      (res.clients||[]).forEach(c=>{if(c&&c.id){c.srvAt=c.updatedAt;byId.set(c.id,c);}});  // upsert + 標記版本
+      const editing=new Set(OUTBOX.filter(o=>o.action==='save'&&o.payload.client).map(o=>o.payload.client.id));
+      (res.clients||[]).forEach(c=>{
+        if(!c||!c.id)return;
+        const cur=byId.get(c.id);
+        // 已經是這個版本（重疊時段重抓到的），或拉取途中剛改過、還沒送出 → 不要蓋掉本機的
+        if(cur&&(editing.has(c.id)||(c.updatedAt&&cur.srvAt>=c.updatedAt)))return;
+        c.srvAt=c.updatedAt;byId.set(c.id,c);   // upsert + 標記版本
+      });
       const keep=new Set((res.ids||[]).filter(Boolean));
       // 刪除雲端已不存在者；無 id 的本機列保留不動（不誤刪）
       DB.clients=[...byId.values()].filter(c=>!c.id||keep.has(c.id));
@@ -3761,18 +3794,30 @@ async function pushAllToSheet(){
   if(!await appConfirm('將所有資料推送到 Google Sheets？',{title:'推送到雲端',okText:'推送'}))return;
   SYNC.state='syncing';setSyncBar('sync');renderVerBadge();
   try{
-    for(const c of DB.clients){if(!c.id)c.id=genId();await api({action:'save',client:c});}
+    // 先送待推送的修改（和雲端衝突的會一筆一筆問），再把其他的整份補上去
+    if(!await flushOutbox())throw new Error('還有 '+OUTBOX.length+' 筆修改送不出去，已保留在待推送');
+    SYNC.state='syncing';setSyncBar('sync');renderVerBadge();
+    const ask=[];let sent=0,newer=0;
+    for(const c of DB.clients.slice()){
+      if(!c.id)c.id=genId();
+      const editedAt=c.updatedAt,changed=!(c.srvAt&&c.updatedAt<=c.srvAt);   // 上次同步後有沒有在這台改過
+      const copy=JSON.parse(JSON.stringify(c));if(changed)stampUpload(copy);
+      const r=await api({action:'save',client:copy});
+      if(!r||!r.conflict){markUploaded(c.id,editedAt,copy.updatedAt);sent++;}
+      else if(changed&&!sameClientContent(r.server,copy))ask.push(c);
+      else{adoptServerClient(r.server);newer++;}   // 這台沒改過、雲端比較新 → 用雲端的
+    }
     await api({action:'saveInventory',inventory:DB.inventory});
     await api({action:'saveProducts',products:DB.products});
-    // 全部推送成功 → 清空待推送佇列
-    OUTBOX=[];saveOutbox();
+    ask.forEach(c=>enqueueOp('save',{client:c}));   // 兩邊都改過 → 走同一個衝突詢問
+    if(!await flushOutbox())throw new Error('還有 '+OUTBOX.length+' 筆修改送不出去，已保留在待推送');
     SYNC.lastSyncAt=Date.now();
-    SYNC.pending=0;
+    SYNC.pending=OUTBOX.length;
     SYNC.state='ok';
-    saveLocal();setSyncBar('ok');renderVerBadge();
-    showToast('✓ 已推送 '+DB.clients.length+' 筆資料');
+    saveLocal();renderClients();setSyncBar('ok');renderVerBadge();
+    showToast('✓ 已推送 '+(sent+ask.length)+' 筆資料'+(newer?'；另有 '+newer+' 筆雲端比較新，已改用雲端版本':''));
   }catch(e){
-    SYNC.state='err';setSyncBar('err');renderVerBadge();
+    SYNC.state='err';setSyncBar('err');saveLocal();renderVerBadge();
     appAlert('推送失敗：'+e.message,'同步錯誤');
   }
 }
@@ -3921,6 +3966,7 @@ function importJSON(input){
       if(data.products){DB.products=data.products;ensureProductBaseline();}
       if(Array.isArray(data.gtodos)){DB.gtodos=data.gtodos;DB.gtodos.forEach(packTodo);}
       if(data.profile&&typeof data.profile==='object'){DB.profile=data.profile;DB.profileAcked=!!data.profileAcked;}
+      SYNC.lastPullAt=0;   // 備份可能比雲端舊 → 下次從雲端拉要整份重抓，不能只抓「上次拉取之後」的
       saveLocal();renderClients();renderProducts();initSettings();showToast('✓ 匯入成功');
     }catch(err){appAlert('匯入失敗：'+err.message,'無法匯入');}
   };reader.readAsText(file);input.value='';
@@ -4962,6 +5008,9 @@ function autoAddRecycleTodos(){
           c.todos.push({text:'回收試用品（第 '+t.n+' 次）',dueDate:t.due||addDays(t.start,TRIAL_DEFAULT_DAYS),done:false,source:'auto-recycle',trialN:t.n});
           added++;
         });
+        // 試用都收回、也不在推進了（成約／擱置／回到待拜訪）→「安排報價」已經用不到，關掉
+        if(!openTrials(c).length&&c.status!==STATUS.TRIAL&&c.status!==STATUS.DEV)
+          (c.todos||[]).forEach(x=>{if(x&&!x.done&&x.source==='auto-quote'){x.done=true;added++;}});
         // 試用還沒報價 → 開始 7 天後提醒排行程去報價；報價後 markQuoted 會關掉它
         if(!c.quoted)openTrials(c).forEach(t=>{
           if(!t.start||(todayObj-new Date(t.start))/DAY<7)return;
@@ -6560,12 +6609,11 @@ async function saveClient(){
       const prev=DB.clients[S.editIdx];
       c.id=prev.id||genId();
       c.visits=prev.visits||[];
-      if(prev.srcSiteId)c.srcSiteId=prev.srcSiteId;
-      // 保留座標，若地址改變則清空重新定位
-      if(prev.addr===c.addr&&prev.lat){
-        c.lat=prev.lat; c.lng=prev.lng;
-        c.geocodeSource=prev.geocodeSource; c.geocodedAt=prev.geocodedAt;
-      }
+      // 表單上沒有的欄位（公司顧客編號、雲端版本時間 srvAt、工地來源、座標…）一律照舊帶過來；
+      // 不逐一列名字，之後加欄位才不會又漏。例外：離開擱置就不留擱置日；地址改了就清座標重新定位
+      const drop=new Set(c.status===STATUS.SHELVED?[]:['shelvedAt']);
+      if(prev.addr!==c.addr)['lat','lng','geocodeSource','geocodedAt','geoLocationType'].forEach(k=>drop.add(k));
+      Object.keys(prev).forEach(k=>{if(!(k in c)&&!drop.has(k))c[k]=prev[k];});
       DB.clients[S.editIdx]=c;
     }
     let placedOnMap=false;
@@ -6814,21 +6862,25 @@ function finishRecover(result){
   const date=document.getElementById('tr-date').value||today();
   t.open=false;t.recovered=date;t.result=result;
   (c.todos||[]).forEach(x=>{if(x&&x.source==='auto-recycle'&&(x.trialN||1)===t.n)x.done=true;});
+  // 已經在租的店加試別的商品：不管這次結果如何，它都還是成約客戶，階段不動
+  const renting=c.status===STATUS.DEAL&&liveContracted(c).length>0;
+  const closeQuote=()=>(c.todos||[]).forEach(x=>{if(x&&!x.done&&(x.source==='auto-quote'||x.source==='quote-followup'))x.done=true;});
   if(result==='成約'){
     (t.items||[]).forEach(it=>{if(it&&it.product){const k=JSON.parse(JSON.stringify(it));k.contractDate=date;(c.contractedItems=c.contractedItems||[]).push(k);}});
     c.status=STATUS.DEAL;c.handoff='';c.handoffReason='';c.handoffFrom='';
+    closeQuote();
   }else if(result==='報價中'){
-    c.status=STATUS.TRIAL;
+    if(!renting)c.status=STATUS.TRIAL;
     (c.todos||[]).forEach(x=>{if(x&&!x.done&&x.source==='quote-followup')x.done=true;});   // 追蹤日從回收日重新起算
     markQuoted(c,date);
   }else if(result==='再試用'){
     c.trials.push(newTrial(c,t.items,date));
-    c.status=STATUS.TRIAL;
+    if(!renting)c.status=STATUS.TRIAL;
   }else if(result==='拒絕'){
-    shelveClient(c,'',date);
+    if(renting)closeQuote();else shelveClient(c,'',date);
   }
   // result ''＝只記已回收：階段不動，結果之後再到客戶頁補
-  (c.visits=c.visits||[]).push({date,mood:0,note:'',insight:'第 '+t.n+' 次試用回收'+(result?'：'+result:''),statusChange:result?c.status:null,nextdate:c.nextdate||null});
+  (c.visits=c.visits||[]).push({date,mood:0,note:'',insight:'第 '+t.n+' 次試用回收'+(result?'：'+result:''),statusChange:result&&!(renting&&result==='拒絕')?c.status:null,nextdate:c.nextdate||null});
   syncHandoffTodo(c);
   c.updatedAt=Date.now();saveLocal();autoSync('save',{client:c});
   closeRecoverModal();
@@ -7195,9 +7247,9 @@ function renderDaily(){
 // REPORT GENERATOR (4W 推進表 + 日報)
 // ═══════════════════════════════════════════════════════════
 function openReportModal(){
-  // 預設：本週、起始月份=今天月份
+  // 預設：本週、起始月份＝這週週一的月份（跨月那週才不會把月底的成約漏在格子外）
   setRptRange('week');
-  document.getElementById('rpt-start-month').value=String(new Date().getMonth()+1);
+  document.getElementById('rpt-start-month').value=String(parseInt(document.getElementById('rpt-from').value.split('-')[1],10));
   document.getElementById('rpt-output').style.display='none';
   document.getElementById('report-modal').style.display='block';
 }
@@ -7286,6 +7338,54 @@ function renderRptTop(){
       :'<div style="color:var(--text3)">試用軒數／金額：還沒匯入「SERVE別試用顧客一覽表」（或是舊版匯入的，重新匯入一次就有）</div>');
 }
 
+// ═══ 未來兩週拜訪規劃 ═══ 只列「真的要去的店」，不是把所有待拜訪都倒出來。
+// 名單＝還沒報價也沒在試用的店（待拜訪、開發中；已報價和試用中的在推進表）裡，
+//   ① 結束日之後兩週內有排下次拜訪日或任務的（自動），或 ② 使用者在這裡勾的（c.inPlan，一直留到取消勾選或進到下一階段）。
+// c.inPlan：true＝勾選、false＝有排日期但不想列、沒有這欄＝照日期自動判斷
+const RPT_PLAN_DAYS=14;
+function rptPlanPool(){return (DB.clients||[]).filter(c=>c&&(displayStatus(c.status)===STATUS.PLAN||(c.status===STATUS.DEV&&!c.quoted)));}
+// 區間內最早排到的日期（下次拜訪日，或看板任務的排定日／期限），沒有就回空字串
+function rptPlanDate(c,from,to){
+  return [c.nextdate].concat((c.todos||[]).filter(t=>t&&!t.done).map(t=>t.plan||t.dueDate))
+    .filter(d=>d&&d>=from&&d<=to).sort()[0]||'';
+}
+function rptPlanRange(){
+  const end=document.getElementById('rpt-to').value;
+  return {from:addDays(end,1),to:addDays(end,RPT_PLAN_DAYS)};
+}
+function rptPlanOn(c,r){return typeof c.inPlan==='boolean'?c.inPlan:!!rptPlanDate(c,r.from,r.to);}
+function rptPlanSort(l){
+  // 評價 → 有預估 4W 的優先（金額大→小）→ 名稱
+  return l.sort((a,b)=>(a.tier||9)-(b.tier||9)||calcReportAmt(b)-calcReportAmt(a)||(a.name||'').localeCompare(b.name||''));
+}
+function renderRptPlan(){
+  const r=rptPlanRange(),pool=rptPlanSort(rptPlanPool()),on=pool.filter(c=>rptPlanOn(c,r)),off=pool.filter(c=>!rptPlanOn(c,r));
+  const rows=[],vip=[];
+  on.forEach((c,i)=>{
+    const fw=calcReportAmt(c);
+    // 14 欄：NO, name, '', '', '', prod, '', note, '', '', '', '', '', fw
+    rows.push([String(i+1),c.name,'','','',rptProd(trialItemsOf(c)),'',(c.note||'').replace(/[\t\n\r]/g,' '),'','','','','',fw>0?String(fw):''].join('\t'));
+    if(fw>=RPT_VIP_THRESHOLD)vip.push({row:i+1,name:c.name});
+  });
+  document.getElementById('rpt-plan').value=rows.join('\n');
+  document.getElementById('rpt-plan-cnt').textContent=
+    `共 ${rows.length} 筆${rows.length>35?'（超過模板 35 列上限，請刪減後再貼）':''}`;
+  document.getElementById('rpt-plan-vip').textContent=rptVipHint(vip);
+  const row=c=>{
+    const d=rptPlanDate(c,r.from,r.to),on=rptPlanOn(c,r);
+    const meta=[statusLabel(c),TIERS.includes(c.tier)?c.tier+' 級':'',d?'排 '+d.slice(5).replace('-','/'):'',c.wokeAt&&displayStatus(c.status)===STATUS.PLAN?'擱置回來（'+(c.shelveReason||'沒填理由')+'）':''].filter(Boolean).join('・');
+    return `<label class="rpt-pick"><input type="checkbox"${on?' checked':''} onchange="rptPlanPick('${escHtml(c.id)}',this.checked)"><span><b>${escHtml(c.name)}</b><small>${escHtml(meta)}</small></span></label>`;
+  };
+  const box=document.getElementById('rpt-plan-pick'),was=box.querySelector('details'),open=was?was.open:!on.length;
+  box.innerHTML=on.map(row).join('')+(off.length?`<details${open?' open':''}><summary>還沒排的 <span class="num">${off.length}</span> 家，勾了才會列進去</summary>${off.map(row).join('')}</details>`:'');
+}
+function rptPlanPick(id,on){
+  const c=(DB.clients||[]).find(x=>x&&x.id===id);if(!c)return;
+  c.inPlan=on;c.updatedAt=Date.now();
+  saveLocal();autoSync('save',{client:c});
+  renderRptPlan();
+}
+
 function genReport(){
   const from=document.getElementById('rpt-from').value;
   const to=document.getElementById('rpt-to').value;
@@ -7295,7 +7395,7 @@ function genReport(){
   // ═════════════════════════════════════════════
   // ① RS 推進表（A20:N49，14 欄，最多 30 列）
   //   合併欄位：B-C 客戶 / D-E 窗口 / F-G 商品 / H-M 月份 6 格 / N 進度說明
-  //   月份範圍：startMonth, startMonth+1, ..., startMonth+5（不跨年循環）
+  //   月份範圍：startMonth 起連續 6 個月，會跨年（12 → 12,1,2,3,4,5）
   // ═════════════════════════════════════════════
   // 區間內成約的店也要列（公司看的是「這段期間推進出什麼結果」）；金額用除稅後（÷1.05），試用中的維持含稅
   // 一家店在區間內的異動：增加（成約日在區間內）與減少（終止日在區間內）各一列，用詞照公司：
@@ -7327,6 +7427,7 @@ function genReport(){
   });
   const rows4w=[];
   const vip4w=[];
+  let offMonth=0;   // 月份落在 6 格以外、金額填不進去的列數
   const lines=[];   // 一家店可能不只一列（同一期間又既增又既減）
   picked.forEach(c=>{
     const ev=dealEvents(c);
@@ -7340,8 +7441,8 @@ function genReport(){
     const monthCells=['','','','','',''];
     if(fw!==0){
       const targetMon = mon!==null ? mon : parseInt(to.split('-')[1],10);
-      const idx=targetMon-startMonth;
-      if(idx>=0&&idx<=5) monthCells[idx]=String(fw);
+      const idx=(targetMon-startMonth+12)%12;
+      if(idx<=5) monthCells[idx]=String(fw); else offMonth++;
     }
     // 14 欄：NO, name, '', contact, '', prod, '', H, I, J, K, L, M, note
     const cols=[String(i+1), c.name, '', c.contact||'', '', prod, '',
@@ -7352,41 +7453,14 @@ function genReport(){
   });
   document.getElementById('rpt-4w').value=rows4w.join('\n');
   document.getElementById('rpt-4w-cnt').textContent=
-    `共 ${rows4w.length} 筆${rows4w.length>50?'（超過模板 50 列上限，請刪減後再貼）':''}`;
+    `共 ${rows4w.length} 筆${rows4w.length>50?'（超過模板 50 列上限，請刪減後再貼）':''}${offMonth?`（${offMonth} 筆的月份不在這 6 格內，金額留空，請改起始月份）`:''}`;
   document.getElementById('rpt-4w-vip').textContent=rptVipHint(vip4w);
   renderRptTop();
 
   // ═════════════════════════════════════════════
-  // ② 未來兩週拜訪規劃（A74:N108，14 欄，最多 35 列）
-  //   來源：階段＝待拜訪（含 status 未設值）；評價重的排前面
-  //   合併：B-E 客戶 / F-G 商品 / H-M 備註 / N 預估 4W
+  // ② 未來兩週拜訪規劃（A74:N108，14 欄，最多 35 列）見 renderRptPlan
   // ═════════════════════════════════════════════
-  const isUnvisited=c=>displayStatus(c.status)===STATUS.PLAN;
-  const planList=DB.clients.filter(isUnvisited);
-  // 排序：評價 → 有預估 4W 的優先（金額大→小）→ 名稱
-  planList.sort((a,b)=>{
-    const ta=a.tier||9, tb=b.tier||9;
-    if(ta!==tb) return ta-tb;
-    const fa=calcReportAmt(a), fb=calcReportAmt(b);
-    if(fa!==fb) return fb-fa;
-    return (a.name||'').localeCompare(b.name||'');
-  });
-  const rowsPlan=[];
-  const vipPlan=[];
-  planList.forEach((c,i)=>{
-    const fw=calcReportAmt(c);
-    const prod=rptProd(trialItemsOf(c));
-    const note=(c.note||'').replace(/[\t\n\r]/g,' ');
-    // 14 欄：NO, name, '', '', '', prod, '', note, '', '', '', '', '', fw
-    const cols=[String(i+1), c.name, '', '', '', prod, '',
-                note, '', '', '', '', '', fw>0?String(fw):''];
-    rowsPlan.push(cols.join('\t'));
-    if(fw>=RPT_VIP_THRESHOLD) vipPlan.push({row:i+1,name:c.name});
-  });
-  document.getElementById('rpt-plan').value=rowsPlan.join('\n');
-  document.getElementById('rpt-plan-cnt').textContent=
-    `共 ${rowsPlan.length} 筆${rowsPlan.length>35?'（超過模板 35 列上限，請刪減後再貼）':''}`;
-  document.getElementById('rpt-plan-vip').textContent=rptVipHint(vipPlan);
+  renderRptPlan();
 
   // ═════════════════════════════════════════════
   // ③ 本週日報（A7:G56，7 欄，最多 50 列）

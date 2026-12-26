@@ -167,6 +167,7 @@ profile: { office, dept, contact, mobile, phone, fax, email, address,
   todos:  [Todo],
   updatedAt,             // 本機最後修改（衝突偵測比對值）
   srvAt                  // 雲端已確認版本的時間戳（同步基準）
+  inPlan                 // 週報「未來兩週拜訪規劃」的勾選（true／false；沒有＝照日期自動）
 }
 ```
 
@@ -247,7 +248,9 @@ profile: { office, dept, contact, mobile, phone, fax, email, address,
 - **公司表** 「SERVE別新規解約明細」：一列一筆異動，只有店家層級的 4 週換算營業額（**含稅**，使用者確認），沒有商品明細。`parseDealRows(rows)` 以「區分＋顧客編號＋4週換算營業額」找表頭；`dealKind` 把區分歸成 `new`／`inc`／`dec`（含「同一商品既減」）／`cancel`；表尾 `totals`＝新契／變更／解約／淨增（有「總合計」區塊以它為準）。結果存本機 `localStorage.duskin_deal`。
 - **落差** `dealDiff(data)`：一家店的增（`contractDate` 在期間內）與減（`endDate` 在期間內）各比一次 4W 合計（`dealMine`，容許 ±1）。`nomatch`／`noadd`／`adddiff`／`noend`／`enddiff`／`extraadd`／`extraend`。配對沿用 `serveFindClient`（公司表沒有電話，只靠顧客編號與店名；`normCorp` 會去掉括號備註）。
 - **寫入只有減少這一邊** `dealEnd(custNo,all)`：既減由使用者勾品項（唯一一個金額相符的會預先勾好），解約全部終止。增加因為公司沒給品項，只提供「開這家店」。
-- **週報** `genReport()` 的 `dealEvents(c)`：增加一列（之前沒成約過→「成約」，否則「既增」）、減少一列（還有在租的→「既減」，否則「解約」，負數）；已轉擱置的解約店也會列。`renderRptTop()` 把兩份公司報表的合計原樣顯示在最上面（含稅、不經本機計算）。
+- **週報** `genReport()` 的 `dealEvents(c)`：增加一列（之前沒成約過→「成約」，否則「既增」）、減少一列（還有在租的→「既減」，否則「解約」，負數）；已轉擱置的解約店也會列。`renderRptTop()` 把兩份公司報表的合計原樣顯示在最上面（含稅、不經本機計算）。月份 6 格從起始月份連續算、會跨年。
+- **未來兩週拜訪規劃** `renderRptPlan()`：範圍是待拜訪＋開發中未報價；結束日後 `RPT_PLAN_DAYS`(14) 天內有下次拜訪日或任務的自動列，其餘由使用者勾選（`c.inPlan`：true 勾選、false 不列、沒有＝照日期）。
+- **已在租的店加試**：`finishRecover()` 看 `liveContracted(c)`，還有在租的品項就維持成約，不因試用結果改階段。
 
 ### Google 日曆同步（提醒走出 App）
 
@@ -404,17 +407,20 @@ sequenceDiagram
 
 要點：
 
-- **同 key 收斂**：同一客戶連續修改只保留最新一筆 op，避免重複送
+- **同 key 收斂**：同一客戶連續修改只保留最新一筆 op，避免重複送。送出途中又改的話佇列裡已經是新的那筆，所以出列一律用 `dropOp(op)` 認那一筆，不可用 `shift()`
+- **版本＝上傳時間**：送出前 `stampUpload()` 把 `updatedAt` 蓋成上傳時間（不是編輯時間），別台的增量拉取才抓得到晚上傳的修改；成功後 `markUploaded()` 把 `srvAt` 記成同一個值。`updatedAt<=srvAt`＝這台沒有未同步的修改
+- **回應遺失不算衝突**：後端回 conflict 但內容相同（`sameClientContent`）＝上次其實已送到，直接出列
+- **全部推送** `pushAllToSheet()`：先 flush，再整份補送；這台沒改過而雲端較新的改用雲端版本，兩邊都改過的走同一個衝突詢問
 - **嚴格 FIFO**：佇列頭失敗就整體暫停，保證順序性（delete 不會跑到 save 前面）
 - **拉取防護**：`syncFromSheet` 前先 flush；若還有未上傳修改則拒絕拉取，避免被雲端覆蓋
 
 ### 增量拉取（M2）
 
-本機資料「乾淨」（每筆有 id）且非首次拉取時，帶 `since=lastPullAt` 只拉有更動的列；回傳同時附完整 id 清單，用於偵測雲端已刪除的列。任何不乾淨狀態自動退回整碗拉取。
+本機資料「乾淨」（每筆有 id）且非首次拉取時，帶 `since=lastPullAt−PULL_OVERLAP`（10 分鐘，容忍同時上傳與時鐘誤差）只拉有更動的列，本機已是同版本或還在佇列裡的不蓋；回傳同時附完整 id 清單，用於偵測雲端已刪除的列。任何不乾淨狀態自動退回整碗拉取。
 
 ### 衝突偵測（M3）
 
-每次 save 帶上 `client.srvAt`（上次雲端確認的版本）；後端比對該列現有 `updatedAt`，較新則回 `{conflict, server}` 不寫入。兩種解法（覆蓋／放棄）都會讓佇列前進，不會卡死或靜默覆蓋。
+每次 save 帶上 `client.srvAt`（上次雲端確認的版本）；後端比對該列現有 `updatedAt`，較新則回 `{conflict, server}` 不寫入。沒有 `srvAt` 後端就不檢查，所以重建客戶物件的地方（`saveClient()` 表單存檔）必須把表單以外的欄位全部帶過來。兩種解法（覆蓋／放棄）都會讓佇列前進，不會卡死或靜默覆蓋。
 
 ---
 
