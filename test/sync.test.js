@@ -45,7 +45,7 @@ function assert(name, cond, extra) { console.log((cond ? '  ✓ ' : '  ✗ ') + 
   console.log('M2 — 增量同步合併（upsert + 刪除偵測 + 保留未變動）');
   w = boot({ duskin_v2: JSON.stringify({
     clients: [{ id: 'a', name: 'A', updatedAt: 100 }, { id: 'b', name: 'B', updatedAt: 100 }, { id: 'c', name: 'C', updatedAt: 100 }],
-    sheetUrl: 'https://script.google.com/x/exec', lastPullAt: 500, products: [], inventory: null
+    sheetUrl: 'https://script.google.com/x/exec', lastPullAt: 10000000, products: [], inventory: null
   }) });
   await wait(400);
   const captured = [];
@@ -61,7 +61,7 @@ function assert(name, cond, extra) { console.log((cond ? '  ✓ ' : '  ✗ ') + 
   const names = JSON.parse(w.eval('JSON.stringify(DB.clients.map(c=>c.name).sort())'));
   const getAllReq = captured.find(b => b.action === 'getAll');
   assert('拉取成功', ok === true);
-  assert('帶上 since=lastPullAt(500) 走增量', getAllReq && getAllReq.since === 500);
+  assert('帶上 since＝lastPullAt 往前 10 分鐘，走增量', getAllReq && getAllReq.since === 10000000 - 600000, getAllReq && getAllReq.since);
   assert('結果為 A + B2（c 已刪、b 更新、a 保留）', names.join(',') === 'A,B2', names.join(','));
 
   // 本機資料不乾淨（有缺 id）→ 應退回整碗拉取（since=0）
